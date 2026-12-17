@@ -1,0 +1,416 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: default deny everything
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 3 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isSignedInVerified() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isBootstrappedOwner() {
+      return isSignedInVerified() && request.auth.token.email == 'alokkumar954677@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrappedOwner() || (
+        isSignedInVerified() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function progressPath() {
+      return /databases/$(database)/documents/learnerProgress/$(request.auth.uid);
+    }
+
+    function examPath(trackId) {
+      return /databases/$(database)/documents/learnerProgress/$(request.auth.uid)/examResults/$(trackId);
+    }
+
+    function hasPassedExam(trackId) {
+      return exists(examPath(trackId)) &&
+        get(examPath(trackId)).data.passed == true &&
+        get(examPath(trackId)).data.pct >= 90;
+    }
+
+    function hasCompletedTrackStudy(trackId, lp) {
+      return (
+        (trackId == 'ml-fundamentals' && lp.completedLessonIds.size() >= 18) ||
+        (trackId == 'ml-mathematics' && lp.completedMathIds.size() >= 14) ||
+        (trackId == 'data-preprocessing' && lp.completedLessonIds.size() >= 11) ||
+        (trackId == 'regression-algorithms' && lp.completedAlgoIds.size() >= 11 && lp.completedMathIds.size() >= 1) ||
+        (trackId == 'classification-algorithms' && lp.completedAlgoIds.size() >= 10 && lp.completedMathIds.size() >= 2) ||
+        (trackId == 'clustering-algorithms' && lp.completedAlgoIds.size() >= 5 && lp.completedMathIds.size() >= 1) ||
+        (trackId == 'ml-advanced' && lp.completedAlgoIds.size() >= 18 && lp.completedMathIds.size() >= 1) ||
+        (trackId == 'complete-ml-mastery' &&
+          lp.completedLessonIds.size() >= 47 &&
+          lp.completedMathIds.size() >= 14 &&
+          lp.completedAlgoIds.size() >= 45)
+      );
+    }
+
+    function hasAllMasteryExams() {
+      return hasPassedExam('ml-fundamentals') &&
+        hasPassedExam('ml-mathematics') &&
+        hasPassedExam('data-preprocessing') &&
+        hasPassedExam('regression-algorithms') &&
+        hasPassedExam('classification-algorithms') &&
+        hasPassedExam('clustering-algorithms') &&
+        hasPassedExam('ml-advanced') &&
+        hasPassedExam('complete-ml-mastery');
+    }
+
+    function hasValidCertificateBacking(data, certId) {
+      let lpDoc = get(progressPath());
+      return exists(progressPath()) &&
+        (
+          (
+            data.certificateType == 'demo' &&
+            certId.matches('^ALS-AI-ML-[0-9]{4}-DEMO-[A-Z0-9]{3,12}$') &&
+            (lpDoc.data.completedLessonIds.size() +
+              lpDoc.data.completedMathIds.size() +
+              lpDoc.data.completedAlgoIds.size()) >= 64
+          ) ||
+          (
+            data.certificateType == 'official' &&
+            certId.matches('^ALS-AI-ML-[0-9]{4}-[A-Z]{2,6}-[A-Z0-9]{4,12}$') &&
+            hasCompletedTrackStudy(data.trackId, lpDoc.data) &&
+            hasPassedExam(data.trackId) &&
+            data.scorePct == get(examPath(data.trackId)).data.pct &&
+            (data.trackId != 'complete-ml-mastery' || hasAllMasteryExams())
+          )
+        );
+    }
+
+    function isValidCertificate(data, certId) {
+      return data.keys().hasAll([
+          'certificateId',
+          'ownerUid',
+          'certificateType',
+          'verificationStatus',
+          'trackId',
+          'trackName',
+          'programTitle',
+          'achievementDescription',
+          'studentName',
+          'completionPct',
+          'scorePct',
+          'courseStartDate',
+          'courseEndDate',
+          'issuedDateFormatted',
+          'issuedDateISO',
+          'completedRequirementsCount',
+          'checksum',
+          'issuerName',
+          'issuerFullForm',
+          'platformName',
+          'signatoryName',
+          'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'certificateId',
+          'ownerUid',
+          'certificateType',
+          'verificationStatus',
+          'trackId',
+          'trackName',
+          'programTitle',
+          'achievementDescription',
+          'studentName',
+          'completionPct',
+          'scorePct',
+          'courseStartDate',
+          'courseEndDate',
+          'issuedDateFormatted',
+          'issuedDateISO',
+          'completedRequirementsCount',
+          'checksum',
+          'issuerName',
+          'issuerFullForm',
+          'platformName',
+          'signatoryName',
+          'createdAt'
+        ]) &&
+        data.certificateId is string &&
+        data.certificateId == certId &&
+        data.certificateId.size() >= 6 &&
+        data.certificateId.size() <= 64 &&
+        data.certificateId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.ownerUid is string &&
+        data.ownerUid == request.auth.uid &&
+        data.ownerUid.size() >= 6 &&
+        data.ownerUid.size() <= 128 &&
+        data.trackId is string &&
+        data.trackId in [
+          'ml-fundamentals',
+          'ml-mathematics',
+          'data-preprocessing',
+          'regression-algorithms',
+          'classification-algorithms',
+          'clustering-algorithms',
+          'ml-advanced',
+          'complete-ml-mastery'
+        ] &&
+        data.trackName is string &&
+        data.trackName.size() >= 2 &&
+        data.trackName.size() <= 120 &&
+        data.programTitle is string &&
+        data.programTitle.size() >= 2 &&
+        data.programTitle.size() <= 140 &&
+        data.achievementDescription is string &&
+        data.achievementDescription.size() >= 10 &&
+        data.achievementDescription.size() <= 600 &&
+        data.studentName is string &&
+        data.studentName.size() >= 1 &&
+        data.studentName.size() <= 100 &&
+        data.courseStartDate is string &&
+        data.courseStartDate.size() >= 4 &&
+        data.courseStartDate.size() <= 40 &&
+        data.courseEndDate is string &&
+        data.courseEndDate.size() >= 4 &&
+        data.courseEndDate.size() <= 40 &&
+        data.issuedDateFormatted is string &&
+        data.issuedDateFormatted.size() >= 4 &&
+        data.issuedDateFormatted.size() <= 40 &&
+        data.issuedDateISO is string &&
+        data.issuedDateISO.size() == 10 &&
+        data.issuedDateISO.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+        data.completedRequirementsCount is number &&
+        data.completedRequirementsCount >= 0 &&
+        data.completedRequirementsCount <= 106 &&
+        data.checksum is string &&
+        data.checksum.size() >= 8 &&
+        data.checksum.size() <= 16 &&
+        data.checksum.matches('^[A-F0-9]+$') &&
+        data.issuerName == 'ALS AI' &&
+        data.issuerFullForm == 'Artificial Learning Systems' &&
+        data.platformName == 'ALOK ML LAB' &&
+        data.signatoryName == 'Alok Kumar' &&
+        data.createdAt == request.time &&
+        (
+          (
+            data.certificateType == 'demo' &&
+            data.verificationStatus == 'DEMO – NOT OFFICIALLY VERIFIED' &&
+            data.completionPct is number &&
+            data.completionPct >= 60 &&
+            data.completionPct <= 100 &&
+            data.scorePct is number &&
+            data.scorePct >= 0 &&
+            data.scorePct <= 100
+          ) ||
+          (
+            data.certificateType == 'official' &&
+            data.verificationStatus == 'OFFICIALLY VERIFIED' &&
+            data.completionPct is number &&
+            data.completionPct == 100 &&
+            data.scorePct is number &&
+            data.scorePct >= 90 &&
+            data.scorePct <= 100
+          )
+        );
+    }
+
+    function isValidCertificateRevokeUpdate() {
+      return incoming().diff(existing()).affectedKeys().hasOnly(['revoked', 'revokedReason', 'revokedAt']) &&
+        (!('revoked' in incoming()) || incoming().revoked is bool) &&
+        (!('revokedReason' in incoming()) || (incoming().revokedReason is string && incoming().revokedReason.size() <= 200)) &&
+        (!('revokedAt' in incoming()) || incoming().revokedAt == request.time);
+    }
+
+    function isValidLearnerProgressBase(data, userId) {
+      return data.keys().hasAll([
+          'ownerUid',
+          'learnerName',
+          'enrolledDateISO',
+          'completedLessonIds',
+          'completedMathIds',
+          'completedAlgoIds',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerUid',
+          'learnerName',
+          'studentEmail',
+          'enrolledDateISO',
+          'completedLessonIds',
+          'completedMathIds',
+          'completedAlgoIds',
+          'updatedAt'
+        ]) &&
+        data.ownerUid is string &&
+        data.ownerUid == userId &&
+        data.learnerName is string &&
+        data.learnerName.size() >= 1 &&
+        data.learnerName.size() <= 100 &&
+        (!('studentEmail' in data) || (data.studentEmail is string && data.studentEmail.size() <= 120)) &&
+        data.enrolledDateISO is string &&
+        data.enrolledDateISO.matches('^(|[0-9]{4}-[0-9]{2}-[0-9]{2})$') &&
+        data.completedLessonIds is list &&
+        data.completedLessonIds.size() <= 47 &&
+        (data.completedLessonIds.size() == 0 || data.completedLessonIds[0] is string) &&
+        data.completedMathIds is list &&
+        data.completedMathIds.size() <= 14 &&
+        (data.completedMathIds.size() == 0 || data.completedMathIds[0] is string) &&
+        data.completedAlgoIds is list &&
+        data.completedAlgoIds.size() <= 45 &&
+        (data.completedAlgoIds.size() == 0 || data.completedAlgoIds[0] is string) &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidStudentProgressSelf(data, userId) {
+      return isValidLearnerProgressBase(data, userId) &&
+        data.ownerUid == request.auth.uid &&
+        (!('studentEmail' in data) || data.studentEmail == request.auth.token.email);
+    }
+
+    function isValidExamResult(data, userId, trackId) {
+      return data.keys().hasAll(['ownerUid', 'trackId', 'score', 'total', 'pct', 'passed', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerUid', 'trackId', 'score', 'total', 'pct', 'passed', 'updatedAt']) &&
+        data.ownerUid is string &&
+        data.ownerUid == userId &&
+        data.trackId is string &&
+        data.trackId == trackId &&
+        data.trackId in [
+          'ml-fundamentals',
+          'ml-mathematics',
+          'data-preprocessing',
+          'regression-algorithms',
+          'classification-algorithms',
+          'clustering-algorithms',
+          'ml-advanced',
+          'complete-ml-mastery'
+        ] &&
+        data.total is number &&
+        data.total >= 1 &&
+        data.total <= 100 &&
+        data.score is number &&
+        data.score >= 0 &&
+        data.score <= data.total &&
+        data.pct is number &&
+        data.pct >= 0 &&
+        data.pct <= 100 &&
+        (data.pct * data.total) >= (data.score * 100 - data.total) &&
+        (data.pct * data.total) <= (data.score * 100 + data.total) &&
+        data.passed is bool &&
+        data.passed == (data.pct >= 90) &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidAdminRole(data, adminUid) {
+      return data.keys().hasAll(['uid', 'email', 'role', 'grantedBy', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'role', 'grantedBy', 'createdAt']) &&
+        data.uid is string &&
+        data.uid == adminUid &&
+        data.uid.size() >= 6 &&
+        data.uid.size() <= 128 &&
+        data.email is string &&
+        data.email.size() >= 5 &&
+        data.email.size() <= 120 &&
+        data.role in ['owner', 'admin'] &&
+        data.grantedBy is string &&
+        data.grantedBy == request.auth.uid &&
+        data.createdAt == request.time;
+    }
+
+    match /admins/{adminUid} {
+      allow get: if isSignedInVerified() && isValidId(adminUid) && (request.auth.uid == adminUid || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isBootstrappedOwner() && isValidId(adminUid) && isValidAdminRole(incoming(), adminUid);
+      allow update: if isBootstrappedOwner() && isValidId(adminUid) && isValidAdminRole(incoming(), adminUid);
+      allow delete: if isBootstrappedOwner() && isValidId(adminUid);
+    }
+
+    match /certificates/{certificateId} {
+      // Public single-document lookup by exact Certificate ID for QR verification (no email PII stored).
+      allow get: if isValidId(certificateId);
+      // Students can list only their own issued certificates; Admins can list all certificates.
+      allow list: if isAdmin() || (isSignedInVerified() && resource.data.ownerUid == request.auth.uid);
+      // Only verified owner can create a valid demo (>=60% progress) or official (100% track study + >=90% exams) record.
+      allow create: if isSignedInVerified() &&
+        isValidId(certificateId) &&
+        isValidCertificate(incoming(), certificateId) &&
+        hasValidCertificateBacking(incoming(), certificateId);
+      // Students CANNOT modify or delete certificates; Admin may revoke or delete records.
+      allow update: if isAdmin() && isValidId(certificateId) && isValidCertificateRevokeUpdate();
+      allow delete: if isAdmin() && isValidId(certificateId);
+    }
+
+    match /learnerProgress/{userId} {
+      allow get: if isValidId(userId) && (isAdmin() || (isSignedInVerified() && request.auth.uid == userId));
+      allow list: if isAdmin();
+      allow create: if isValidId(userId) &&
+        isSignedInVerified() &&
+        isValidStudentProgressSelf(incoming(), userId);
+      allow update: if isValidId(userId) && (
+        (
+          isAdmin() &&
+          isValidLearnerProgressBase(incoming(), userId) &&
+          incoming().ownerUid == existing().ownerUid
+        ) ||
+        (
+          isSignedInVerified() &&
+          request.auth.uid == userId &&
+          isValidStudentProgressSelf(incoming(), userId) &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().enrolledDateISO == existing().enrolledDateISO &&
+          incoming().completedLessonIds.hasAll(existing().completedLessonIds) &&
+          incoming().completedMathIds.hasAll(existing().completedMathIds) &&
+          incoming().completedAlgoIds.hasAll(existing().completedAlgoIds) &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'learnerName',
+            'studentEmail',
+            'completedLessonIds',
+            'completedMathIds',
+            'completedAlgoIds',
+            'updatedAt'
+          ])
+        )
+      );
+      allow delete: if isAdmin() && isValidId(userId);
+
+      match /examResults/{trackId} {
+        allow get: if isValidId(userId) &&
+          isValidId(trackId) &&
+          (isAdmin() || (isSignedInVerified() && request.auth.uid == userId));
+        allow list: if isValidId(userId) &&
+          (isAdmin() || (isSignedInVerified() && request.auth.uid == userId && resource.data.ownerUid == request.auth.uid));
+        allow create: if isValidId(userId) &&
+          isValidId(trackId) &&
+          isSignedInVerified() &&
+          (isAdmin() || request.auth.uid == userId) &&
+          isValidExamResult(incoming(), userId, trackId);
+        allow update: if isValidId(userId) &&
+          isValidId(trackId) &&
+          isSignedInVerified() &&
+          isValidExamResult(incoming(), userId, trackId) &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().trackId == existing().trackId &&
+          (
+            isAdmin() ||
+            (
+              // Students cannot edit an already-passed exam score; may only overwrite a failed (<90%) attempt via retake.
+              request.auth.uid == userId &&
+              existing().passed == false &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['score', 'total', 'pct', 'passed', 'updatedAt'])
+            )
+          );
+        allow delete: if isAdmin() && isValidId(userId) && isValidId(trackId);
+      }
+    }
+  }
+}
